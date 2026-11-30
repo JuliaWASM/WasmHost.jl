@@ -392,8 +392,10 @@ const NOSPOOL = ("WASMHOST_SPOOL" => nothing, "WASM_FETCH_SPOOL" => nothing)
             const r = [ask(1, 'a.gz', 'a'), host.stats.decompress, fs.readFileSync(path.join(box, 'a'), 'utf8')];
             try { r.push(ask(2, 'a.gz/child', 'b')); } catch (e) { r.push('thrown: ' + e.code); }
             // a download into a file that can't be (under a regular file) fails as a request does, with its URL; one
-            // to a file outside the preopens is refused (code 2, no URL)
-            for (const [id, output] of [[3, '/work/a.gz/child'], [4, '/elsewhere/x']]) {
+            // to a file outside the preopens is refused (code 2, no URL); one into a link to `fresh/` fails after the
+            // request, and makes no regular file `fresh`
+            fs.symlinkSync('fresh/', path.join(box, 'tofresh'));
+            for (const [id, output] of [[3, '/work/a.gz/child'], [4, '/elsewhere/x'], [5, '/work/tofresh']]) {
               fs.writeFileSync(path.join(spool, id + '.req'), ['wasm-fetch 1', 'GET', 'data:text/plain,fixture', output, '', 'inf', ''].join('\\n'));
               const rel = new TextEncoder().encode('.wasmhost/' + id + '.res');
               new Uint8Array(memory.buffer).set(rel, 64);
@@ -401,6 +403,7 @@ const NOSPOOL = ("WASMHOST_SPOOL" => nothing, "WASM_FETCH_SPOOL" => nothing)
               const res = fs.readFileSync(path.join(spool, id + '.res'), 'utf8').split('\\n');
               r.push(res[1] + '<' + res[3] + '>');
             }
+            r.push(fs.existsSync(path.join(box, 'fresh')));
             // (the same through the import; the request is not sent, as natively, where the output is opened first)
             if (typeof WebAssembly.Suspending === 'function') {
               const { makeImports } = await import($(js("node", "imports.mjs")));
@@ -408,10 +411,13 @@ const NOSPOOL = ("WASMHOST_SPOOL" => nothing, "WASM_FETCH_SPOOL" => nothing)
               const imp = makeImports({ preopens: { '/work': box }, fetchImpl: async () => { sent++; return new Response('created'); } });
               imp.bindMemory(memory);
               const call = WebAssembly.promising(new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(
-                // (module (import "wasm_host" "http_request" (func (param i32 i32 i32 i32) (result i32))) (export "f" (func 0)))
+                // (module (import "wasm_host" "http_request" (func (param i32 i32 i32 i32) (result i32)))
+                //   (func (export "f") (param i32 i32 i32 i32) (result i32) (call 0 (local.get 0) (local.get 1) (local.get 2) (local.get 3))))
+                // (a Wasm function around the import: Bun's JSPI wants a Wasm frame between `promising` and the import)
                 [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 9, 1, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f,
                  2, 26, 1, 9, 0x77, 0x61, 0x73, 0x6d, 0x5f, 0x68, 0x6f, 0x73, 0x74, 12, 0x68, 0x74, 0x74, 0x70, 0x5f, 0x72, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0, 0,
-                 7, 5, 1, 1, 0x66, 0, 0])), imp.imports).exports.f);
+                 3, 2, 1, 0, 7, 5, 1, 1, 0x66, 0, 1,
+                 10, 14, 1, 12, 0, 0x20, 0, 0x20, 1, 0x20, 2, 0x20, 3, 0x10, 0, 0x0b])), imp.imports).exports.f);
               for (const output of ['/work/a.gz/child', '/elsewhere/x']) {
                 const req = new TextEncoder().encode(['wasm-fetch 1', 'POST', 'data:text/plain,fixture', output, '', 'inf', ''].join('\\n'));
                 new Uint8Array(memory.buffer).set(req, 4096);
@@ -434,7 +440,7 @@ const NOSPOOL = ("WASMHOST_SPOOL" => nothing, "WASM_FETCH_SPOOL" => nothing)
             p = run(`$node --input-type=module -e $script $dir`; wait = false)
             timedwait(() -> process_exited(p), 60.0) === :ok || kill(p, Base.SIGKILL)
             wait(p)
-            @test isfile(joinpath(dir, "returned")) && read(joinpath(dir, "returned"), String) == "none 1 hello none 56<data:text/plain,fixture> 2<> 56<data:text/plain,fixture>0 2<>0 0 hello"
+            @test isfile(joinpath(dir, "returned")) && read(joinpath(dir, "returned"), String) == "none 1 hello none 56<data:text/plain,fixture> 2<> 56<data:text/plain,fixture> false 56<data:text/plain,fixture>0 2<>0 0 hello"
         end
     end
 

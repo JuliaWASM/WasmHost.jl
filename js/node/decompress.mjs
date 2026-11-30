@@ -45,10 +45,16 @@ export async function decompressFile(srcHost, dstHost, format = 'auto') {
   const c = chooseFormat(format, head);
   if (c.errno !== undefined) return [c.errno, c.message];
   if (c.format === 'zstd' && !hasZstd) return [ERRNO.ENOSYS, `zstd: this Node (${process.version}) has no zlib.createZstdDecompress`];
-  // (the stream opens the destination, off this thread: a FIFO waits there for its reader)
-  const out = fs.createWriteStream(dstHost);
-  let opened;   // the file opened, by device and inode
-  out.once('open', (fd) => { try { opened = fs.fstatSync(fd, { bigint: true }); } catch {} });
+  // (opened off this thread: a FIFO waits there for its reader. Not by `createWriteStream`,
+  // which in Bun makes a regular file of `name/`)
+  let out, opened;   // (the file opened, by device and inode)
+  try {
+    const fh = await fs.promises.open(dstHost, 'w');
+    out = fh.createWriteStream();
+    try { opened = await fh.stat({ bigint: true }); } catch {}
+  } catch (err) {
+    return [errnoOf(err), `${c.format}: ${String(err?.message ?? err)}`];
+  }
   try {
     await pipeline(fs.createReadStream(srcHost), stage(c.format), out);
     return [0, ''];

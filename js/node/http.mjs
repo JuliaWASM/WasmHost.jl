@@ -14,7 +14,9 @@ export async function perform(req, { fetchImpl = globalThis.fetch } = {}) {
     if (req.inputHost) { init.body = fs.readFileSync(req.inputHost); }
     const r = await fetchImpl(req.url, init);
     if (req.outputHost && r.body) {
-      await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(req.outputHost));
+      // (not `fs.createWriteStream(path)`, which in Bun makes a regular file of `name/`)
+      const out = (await fs.promises.open(req.outputHost, 'w')).createWriteStream();
+      await pipeline(Readable.fromWeb(r.body), out);
     } else if (req.outputHost) {
       fs.writeFileSync(req.outputHost, new Uint8Array());
     } else if (r.body) {
